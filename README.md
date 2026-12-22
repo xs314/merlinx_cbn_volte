@@ -1,60 +1,75 @@
-# 广电 VoLTE 守护 · merlinx
+# merlinx_cbn_volte
 
-KernelSU Next 模块：面向 **Redmi Note 9（merlinx，ArrowOS Extended 13 / kt4.19 S-Vendor）** 的中国广电（46015）IMS 守护。
+A KernelSU Next module for the Redmi 10X 4G / Redmi Note 9 (merlinx) that keeps China Broadnet (CBN, 46015) IMS/VoLTE registered on Android 13 (ArrowOS Extended 13, kt4.19, S-Vendor).
 
-安装不更换内核、管理器或基带，不改 APN、首选网络、默认卡和漫游；恢复请求只针对卡 1。
+## Background
 
-## 它做什么
+Log analysis showed that when the system's connectivity validation fails, Android triggers data-stall recovery and resets the modem. MediaTek then reloads the operator configuration, which disables VoLTE for the CBN SIM: mobile data still works, but voice calls and SMS stop working.
 
-- 每 30 秒在设备清醒时检查联发科无线进程（`mtkfusionrild`）和 VoLTE 状态位；
-- 正常时约每 120 秒复查一次实际 IMS、语音和短信能力（`app_process` 调 `ITelephony.isImsRegistered` / `isAvailable`）；
-- 基带重启、卡 1 VoLTE 位关闭时会提早检查；
-- 确认三项都不可用时：短暂修改内存中的 `persist.vendor.mtk_dynamic_ims_switch`（置 0），向卡 1 请求启用 VoLTE（MTK `IMtkImsService.setFeatureValue`），随后立刻还原为 1；
-- 失败自动退避：成功 5 分钟、失败 15 分钟、再失败 30 分钟；连续数据中断则暂停本次开机的自动恢复；
-- 双卡保护：支持「广电单卡」或「广电 + Club(45400)」，Club 数据/漫游须关闭；通话中、飞行模式、换卡、无服务时跳过。
+This module watches the IMS state and requests VoLTE again when it goes down.
 
-## 安装
+## Requirements
 
-1. KernelSU Next 管理器 → 模块 → 从本地安装 `merlinx_cbn_volte-v1.2.0.zip`（或 Releases 里的 zip）。
-2. 重启（或点模块「操作」立即启动）。
+- Device: merlinx (Redmi 10X 4G / Redmi Note 9)
+- Android 13 (SDK 33), ArrowOS Extended 13 (kt4.19, S-Vendor)
+- Baseband `MOLY.LR12A.R3.MP.V98.1.P24`
+- KernelSU Next with `/data/adb/ksu/bin/resetprop` and `/data/adb/ksu/bin/busybox`
 
-要求：
+## Installation
 
-- 设备 merlinx，Android 13（SDK 33）
-- 基带 `MOLY.LR12A.R3.MP.V98.1.P24`
-- KernelSU Next 的 `/data/adb/ksu/bin/{resetprop,busybox}` 存在
+1. In the KernelSU Next manager, install `merlinx_cbn_volte-v1.3.0.zip` from local storage (or use the zip on the Releases page).
+2. Reboot.
 
-## 使用
+The module starts automatically after boot.
 
-安装后自动运行。点模块「操作」可查看最近事件、启动守护并检查注册。
+## Usage
 
-日志位于 `/data/adb/modules/merlinx_cbn_volte/`：`watch.log`（约 16 KiB 轮换）、`last.log`。
+No configuration is required. The module's Action button shows recent events, starts the watchdog if it is not running, and runs a registration check.
 
-## 文件
+Logs are written to `/data/adb/modules/merlinx_cbn_volte/watch.log` (rotated at 16 KiB) and `last.log`.
 
-| 文件 | 说明 |
+## How it works
+
+- The watchdog listens to logcat for relevant events: NetworkMonitor validation probes, data-stall recovery events (`DSRM-*`: `doRecovery()`, `modem reset`, `restarting radio`), RIL/rild events and `mtkfusionrild`.
+- If no event occurs, it re-checks every 120 seconds. (v1.2 used a 30-second polling loop; v1.3 is event-driven.)
+- On each wake-up it also checks whether the `mtkfusionrild` PID has changed and whether `persist.vendor.mtk.volte.enable` is 0 or 2.
+- The check runs `app_process` and calls `ITelephony.isImsRegistered` / `isAvailable`. IMS is considered lost only when IMS, voice and SMS are all unavailable.
+- Recovery: temporarily set `persist.vendor.mtk_dynamic_ims_switch` to 0 in memory, call MTK `IMtkImsService.setFeatureValue` for subscription 1 to request VoLTE, then restore the property to 1.
+- Cooldowns: 5 minutes after a success, 15 minutes after a failure, 30 minutes after a second failure. If data is observed disconnected repeatedly, automatic recovery is paused until the next boot.
+
+SIM 1 must be the CBN SIM (46015). If a second SIM is active, its mobile data and data roaming must be disabled. The module skips its work during calls, airplane mode, SIM changes, or no service.
+
+## Files
+
+| File | Description |
 |---|---|
-| `module.prop` | 模块信息 |
-| `customize.sh` | 安装校验（设备 / 系统 / 基带 / KSU 工具） |
-| `service.sh` | 开机启动 `watch.sh` |
-| `watch.sh` | 30 秒轮询主循环 |
-| `run.sh` | 检查 / 恢复逻辑、冷却与保护 |
-| `common.sh` | 公共函数 |
-| `action.sh` | 「操作」按钮入口 |
-| `src/Cbn.java`、`classes.dex` | `app_process` 调 Telephony / MTK IMS 接口 |
-| `skip_mount` | 不挂载 |
+| `module.prop` | Module metadata |
+| `customize.sh` | Install-time checks: device, Android version, baseband, KernelSU tools |
+| `service.sh` | Starts `watch.sh` at boot |
+| `watch.sh` | Main loop: waits for logcat events or a 120-second timeout |
+| `run.sh` | Check, recovery, cooldown and safety logic |
+| `common.sh` | Shared helpers |
+| `action.sh` | Action button entry |
+| `src/Cbn.java`, `classes.dex` | Telephony / MTK IMS calls via `app_process` |
+| `skip_mount` | No mount |
 
-## 构建
+## Build
 
-`src/Cbn.java` 用 `javac --release 8` 编译，再用 Android D8（`--min-api 30`）转成 `classes.dex`；其余为 shell 脚本，直接打包成 zip 即可（根目录形态与安装包一致）。
+Compile `src/Cbn.java` with `javac --release 8`, then convert it to `classes.dex` with Android D8 (`--min-api 30`). The rest is shell scripts; pack all files into a zip with the same layout as the module zip.
 
-## 说明与限制
+## Notes
 
-- 不换内核、不换管理器，不改 APN / 首选网络 / 默认卡 / 漫游，不改基带；
-- 不改 `persist.vendor.mtk_dynamic_ims_switch` 的持久值（只临时改内存并还原）；
-- 不会主动重置基带、切飞行模式或重启；
-- 信号覆盖、运营商限制或基带自身故障无法通过本模块解决。
+- Does not replace the kernel, manager or baseband; does not modify APN, preferred network mode, default SIM, or roaming settings.
+- `persist.vendor.mtk_dynamic_ims_switch` is only changed in memory and restored immediately; the persistent value is untouched.
+- Does not reset the modem, toggle airplane mode or reboot the device.
+- Cannot fix problems caused by poor signal, carrier restrictions or baseband faults.
 
-## 许可证
+## Changelog
+
+- v1.3.0 — Event-driven watchdog (logcat events + 120 s fallback); README rewritten.
+- v1.2.0 — Watchdog added (automatic recovery, cooldowns, dual-SIM protection).
+- v1.1.0 / v1.0.0 — Manual recovery script.
+
+## License
 
 [MIT](LICENSE)

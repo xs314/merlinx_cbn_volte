@@ -1,6 +1,6 @@
 id=merlinx_cbn_volte
 name=广电 VoLTE 守护 · merlinx
-version=v1.2.0
-versionCode=120
+version=v1.3.0
+versionCode=130
 author=xs314
-description=开机及运行期间监测卡 1 广电 IMS。支持原单卡和广电 + Club，副卡数据、漫游需关闭。持续掉注册才恢复，失败自动退避。点「操作」检查。
+description=开机及运行期间监测卡 1 广电 IMS。掉注册才恢复，失败自动退避。点「操作」检查。副卡需关闭数据/漫游。
